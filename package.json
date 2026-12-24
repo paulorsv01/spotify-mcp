@@ -17,6 +17,8 @@
   },
   "type": "module",
   "scripts": {
+    "vendor": "mkdir -p src/ui && cp node_modules/@modelcontextprotocol/ext-apps/dist/src/app-with-deps.js src/ui/mcp-app.vendor.js",
+    "postinstall": "npm run vendor",
     "types": "wrangler types --strict-vars=false",
     "typecheck": "npm run types && tsc --noEmit",
     "test": "vitest run",
@@ -25,6 +27,7 @@
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "1.5.0",
+    "@modelcontextprotocol/ext-apps": "2.2.0",
     "@modelcontextprotocol/server": "2.6.0",
     "agents": "0.38.1",
     "zod": "4.6.7"

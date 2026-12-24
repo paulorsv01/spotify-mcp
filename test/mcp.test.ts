@@ -2,6 +2,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { describe, expect, it } from "vitest";
 import { createServer } from "../src/mcp";
+import type { Playing } from "../src/player";
 import { normalizeUri, SpotifyClient, type SpotifyProps } from "../src/spotify";
 import { fakeSpotify } from "./fake-spotify";
 
@@ -21,8 +22,8 @@ async function connect(spotify = fakeSpotify(), p = props()) {
   const client = new Client({ name: "test", version: "1.0.0" });
   await client.connect(clientSide);
   const call = async (name: string, args: Record<string, unknown> = {}) => {
-    const result = (await client.callTool({ name, arguments: args })) as { content: { text: string }[]; isError?: boolean };
-    return { text: result.content[0]!.text, isError: result.isError ?? false };
+    const result = (await client.callTool({ name, arguments: args })) as { content: { text: string }[]; isError?: boolean; structuredContent?: { playing: Playing | null } };
+    return { text: result.content[0]!.text, isError: result.isError ?? false, playing: result.structuredContent?.playing };
   };
   return { client, call, spotify };
 }
@@ -127,6 +128,30 @@ describe("playback", () => {
     expect(Object.fromEntries(search.searchParams)).toEqual({ q: "artist:Band", type: "track", limit: "3" });
     await call("search", { query: "artist:Band", market: "BR" });
     expect(spotify.playerCalls().at(-1)!.url.searchParams.get("market")).toBe("BR");
+  });
+});
+
+describe("the player card", () => {
+  it("comes with play and get_playback, and may load covers", async () => {
+    const { client } = await connect();
+    const { tools } = await client.listTools();
+    const uriOf = (tool: (typeof tools)[number]) => (tool._meta?.ui as { resourceUri?: string } | undefined)?.resourceUri;
+    expect(tools.filter(uriOf).map(({ name }) => name).sort()).toEqual(["get_playback", "play"]);
+    const { contents } = await client.readResource({ uri: uriOf(tools.find(({ name }) => name === "play")!)! });
+    expect(contents[0]).toMatchObject({ mimeType: "text/html;profile=mcp-app", _meta: { ui: { csp: { resourceDomains: expect.arrayContaining(["https://i.scdn.co"]) } } } });
+  });
+
+  it("gets a cover of the right size and what the device allows", async () => {
+    const { playing } = await (await connect()).call("get_playback");
+    expect(playing).toMatchObject({ title: "Song", by: "Artist", from: "Album", cover: "https://i.scdn.co/image/300", device: { name: "Laptop", volume_percent: 40 } });
+    expect(playing!.can).toEqual({ toggle: true, next: true, previous: true, seek: true, volume: true });
+  });
+
+  it("offers no control that Spotify would refuse", async () => {
+    const ad = { item: null, currently_playing_type: "ad", actions: { disallows: { skipping_next: true, skipping_prev: true, pausing: true } } };
+    const { playing } = await (await connect(fakeSpotify({ player: ad }))).call("get_playback");
+    expect(playing).toMatchObject({ title: "Advertisement", cover: null, can: { toggle: false, next: false, previous: false, seek: false } });
+    expect((await (await connect(fakeSpotify({ activeDevice: false }))).call("get_playback")).playing).toBeNull();
   });
 });
 

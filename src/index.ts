@@ -3,7 +3,9 @@ import { GrantType, OAuthError, OAuthProvider } from "@cloudflare/workers-oauth-
 import { createMcpHandler } from "agents/mcp/server";
 import { type AuthEnv, credentials, defaultHandler } from "./auth";
 import { createServer } from "./mcp";
+import { APP_SCRIPT_PATH } from "./player";
 import { refreshTokens, SpotifyError, type SpotifyProps } from "./spotify";
+import appScript from "./ui/mcp-app.vendor.js";
 
 const mcpHandler = createMcpHandler(() => createServer());
 
@@ -11,7 +13,7 @@ const mcpHandler = createMcpHandler(() => createServer());
 // us in time and the grant always carries a working Spotify token.
 const ttlFor = (props: SpotifyProps) => Math.max(60, Math.floor((props.expiresAt - Date.now()) / 1000) - 60);
 
-export default new OAuthProvider<AuthEnv>({
+const provider = new OAuthProvider<AuthEnv>({
   apiRoute: "/mcp",
   apiHandler: { fetch: (request: Request, env: Env, ctx: ExecutionContext) => mcpHandler(request, env, ctx) },
   defaultHandler,
@@ -46,3 +48,15 @@ export default new OAuthProvider<AuthEnv>({
     }
   },
 });
+
+export default {
+  fetch(request: Request, env: AuthEnv, ctx: ExecutionContext) {
+    if (new URL(request.url).pathname === APP_SCRIPT_PATH) {
+      // The card runs in the chat client's sandbox, on another origin.
+      return new Response(appScript, {
+        headers: { "Content-Type": "text/javascript", "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=3600" },
+      });
+    }
+    return provider.fetch(request, env, ctx);
+  },
+};

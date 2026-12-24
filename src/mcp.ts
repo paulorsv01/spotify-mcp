@@ -1,7 +1,9 @@
 import { env } from "cloudflare:workers";
+import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { McpServer } from "@modelcontextprotocol/server";
 import { getMcpAuthContext } from "agents/mcp/server";
 import { z } from "zod";
+import { COVERS, PLAYER_URI, type Playing, playerHtml } from "./player";
 import { type Fetcher, normalizeUri, SpotifyClient, SpotifyError, type SpotifyProps } from "./spotify";
 
 export const VERSION = "0.1.0";
@@ -21,9 +23,13 @@ type Item = {
   uri?: string;
   duration_ms?: number;
   artists?: { name: string }[];
-  album?: { name?: string };
+  album?: { name?: string; images?: Image[] };
   show?: { name?: string };
+  images?: Image[];
+  external_urls?: { spotify?: string };
 };
+
+type Image = { url: string; width: number | null };
 
 type Device = { id: string | null; name: string; type: string; is_active: boolean; is_restricted: boolean; volume_percent: number | null; supports_volume?: boolean };
 
@@ -48,6 +54,47 @@ const formatDevice = (d: Device) => ({
   ...(d.is_restricted ? { restricted: true } : {}),
   ...(d.supports_volume === false ? { supports_volume: false } : {}),
 });
+
+type Player = {
+  is_playing: boolean;
+  progress_ms: number | null;
+  shuffle_state: boolean;
+  repeat_state: string;
+  currently_playing_type: string;
+  device: Device;
+  item: Item | null;
+  context: { type: string; uri: string } | null;
+  actions?: { disallows?: Partial<Record<string, boolean>> };
+};
+
+/** The smallest cover that is sharp at the card's size. */
+function coverOf(item: Item): string | null {
+  const images = [...(item.album?.images ?? item.images ?? [])].sort((a, b) => (a.width ?? 0) - (b.width ?? 0));
+  return (images.find(({ width }) => (width ?? 0) >= 300) ?? images.at(-1))?.url ?? null;
+}
+
+function playingOf({ item, device, is_playing, progress_ms, currently_playing_type, actions }: Player): Playing {
+  const no = actions?.disallows ?? {};
+  const free = !device.is_restricted;
+  return {
+    title: item?.name ?? (currently_playing_type === "ad" ? "Advertisement" : "Unknown"),
+    by: item?.artists?.map(({ name }) => name).join(", ") ?? item?.show?.name ?? "Spotify",
+    from: item?.album?.name ?? null,
+    link: item?.external_urls?.spotify ?? null,
+    cover: item && coverOf(item),
+    is_playing,
+    progress_ms: progress_ms ?? 0,
+    duration_ms: item?.duration_ms ?? 0,
+    device: { name: device.name, volume_percent: device.volume_percent },
+    can: {
+      toggle: free && !(is_playing ? no.pausing : no.resuming),
+      next: free && !no.skipping_next,
+      previous: free && !no.skipping_prev,
+      seek: free && !no.seeking && !!item?.duration_ms,
+      volume: free && device.supports_volume !== false && device.volume_percent !== null,
+    },
+  };
+}
 
 /** Resolves the Spotify client for the current MCP request. Tests pass their own. */
 export type ClientFactory = () => SpotifyClient;
@@ -75,7 +122,7 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
 
   // Wraps a handler so Spotify errors come back as tool errors the model can read.
   const run =
-    <A>(handler: (client: SpotifyClient, args: A) => Promise<ReturnType<typeof text>>) =>
+    <A>(handler: (client: SpotifyClient, args: A) => Promise<ReturnType<typeof text> & { structuredContent?: Record<string, unknown> }>) =>
     async (args: A) => {
       try {
         return await handler(clientFactory(), args);
@@ -85,26 +132,22 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
       }
     };
 
-  server.registerTool(
+  // Where a client shows cards, these two come with the player.
+  const withPlayer = { ui: { resourceUri: PLAYER_URI } };
+
+  registerAppTool(
+    server,
     "get_playback",
     {
       title: "Get playback",
       description: "What is playing now: track or episode, progress, device, volume, shuffle, repeat and the playing context (album or playlist).",
       annotations: READ,
+      _meta: withPlayer,
     },
     run(async (client) => {
-      const state = await client.request<{
-        is_playing: boolean;
-        progress_ms: number | null;
-        shuffle_state: boolean;
-        repeat_state: string;
-        currently_playing_type: string;
-        device: Device;
-        item: Item | null;
-        context: { type: string; uri: string } | null;
-      }>("GET", "/me/player", { query: { additional_types: "track,episode" } });
-      if (!state) return text("Nothing is playing and no device is active.");
-      return json({
+      const state = await client.request<Player>("GET", "/me/player", { query: { additional_types: "track,episode" } });
+      if (!state) return { ...text("Nothing is playing and no device is active."), structuredContent: { playing: null } };
+      const summary = json({
         is_playing: state.is_playing,
         item: formatItem(state.item),
         type: state.currently_playing_type,
@@ -114,10 +157,12 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
         shuffle: state.shuffle_state,
         repeat: state.repeat_state,
       });
+      return { ...summary, structuredContent: { playing: playingOf(state) } };
     }),
   );
 
-  server.registerTool(
+  registerAppTool(
+    server,
     "play",
     {
       title: "Play",
@@ -133,6 +178,7 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
         device_id: deviceId,
       }),
       annotations: CONTROL,
+      _meta: withPlayer,
     },
     run(async (client, { uri, uris, offset, position_ms, device_id }) => {
       if (uri && uris) return failure("Pass either uri or uris, not both.");
@@ -343,6 +389,12 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
       return json(result);
     }),
   );
+
+  const origin = new URL(env.MCP_RESOURCE).origin;
+  const _meta = { ui: { csp: { resourceDomains: [origin, COVERS] }, prefersBorder: false } };
+  registerAppResource(server, "Player", PLAYER_URI, { description: "What is playing, with its controls.", _meta }, async () => ({
+    contents: [{ uri: PLAYER_URI, mimeType: RESOURCE_MIME_TYPE, text: playerHtml(origin), _meta }],
+  }));
 
   return server;
 }

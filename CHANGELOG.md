@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- A player card in clients that show MCP Apps, such as claude.ai: cover, item, device, and buttons to play, pause, skip, seek and set the volume. It comes with `play` and `get_playback`. The Worker configuration needs the `rules` line of `wrangler.jsonc`.
+
 ### Changed
 
 - **Breaking:** you sign in through an OpenID Connect provider instead of pasting an owner token. Set `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OWNER_ID` and the secret `SESSION_SECRET`. Connected clients keep working.

@@ -3,7 +3,7 @@ import type { Fetcher } from "../src/spotify";
 
 export type Call = { method: string; url: URL; body?: unknown; auth: string | null };
 
-export function fakeSpotify(options: { activeDevice?: boolean; expireFirstToken?: boolean } = {}) {
+export function fakeSpotify(options: { activeDevice?: boolean; expireFirstToken?: boolean; player?: Record<string, unknown> } = {}) {
   const calls: Call[] = [];
   let token = "access-1";
   let rejectedOnce = false;
@@ -45,8 +45,9 @@ export function fakeSpotify(options: { activeDevice?: boolean; expireFirstToken?
           repeat_state: "off",
           currently_playing_type: "track",
           device: { id: "dev-1", name: "Laptop", type: "Computer", is_active: true, is_restricted: false, volume_percent: 40 },
-          item: { name: "Song", uri: "spotify:track:4uLU6hMCjMI75M1A2tKUQC", duration_ms: 200000, artists: [{ name: "Artist" }], album: { name: "Album" } },
+          item: { name: "Song", uri: "spotify:track:4uLU6hMCjMI75M1A2tKUQC", duration_ms: 200000, artists: [{ name: "Artist" }], album: { name: "Album", images: [640, 300, 64].map((width) => ({ url: `https://i.scdn.co/image/${width}`, width })) }, external_urls: { spotify: "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC" } },
           context: { type: "playlist", uri: "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M" },
+          ...options.player,
         });
       case "GET /v1/me/player/devices":
         return json({ devices: [{ id: "dev-1", name: "Laptop", type: "Computer", is_active: true, is_restricted: false, volume_percent: 40, supports_volume: true }] });

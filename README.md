@@ -27,6 +27,8 @@ You ask in the chat ("play something by Nina Simone on the living room speaker",
 
 Every player tool takes an optional `device_id`. Reads are marked read-only; player commands are marked non-destructive, so clients can let them run without asking each time.
 
+In a client that shows [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview), such as claude.ai, `play` and `get_playback` also bring a **player card**: the cover, what is playing and where, and buttons to play, pause, skip, seek and set the volume. The buttons call the tools above.
+
 ## How it works
 
 - **Connect:** your client opens `/authorize` on the Worker, where you sign in as the owner through your OpenID Connect provider and allow the client before signing in to Spotify. Spotify returns to `/callback`; the Worker swaps the code for tokens and finishes the OAuth flow with your client. Only redirects to `claude.ai`, `claude.com`, `chatgpt.com`, or loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) can receive a code.
@@ -125,6 +127,7 @@ npm run build       # wrangler dry run
 | `src/auth.ts` | `/authorize` consent page, Spotify sign-in and `/callback` |
 | `src/signin.ts`, `src/seal.ts` | The owner's sign-in and browser session |
 | `src/mcp.ts` | MCP tools and their schemas |
+| `src/player.ts` | The player card |
 | `src/spotify.ts` | Spotify Web API client, token exchange, URI parsing |
 | `test/` | Tests and the simulated Spotify |
 
