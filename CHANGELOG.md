@@ -6,7 +6,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
-- A player card in clients that show MCP Apps, such as claude.ai: cover, item, device, and buttons to play, pause, skip, seek and set the volume. It comes with `play` and `get_playback`. The Worker configuration needs the `rules` line of `wrangler.jsonc`.
+- A player card in clients that show MCP Apps, such as claude.ai: cover, item, device, and buttons to play, pause, skip, seek and set the volume. It comes with `play` and `get_playback`, and Claude can list it on its Artifacts page. Only the newest player in a chat stays active. The Worker configuration needs the `rules` line of `wrangler.jsonc`.
+- An icon for the server.
+- `play` waits until the device starts and answers with what is playing.
 
 ### Changed
 

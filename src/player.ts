@@ -1,7 +1,7 @@
 // The player card, an MCP App. It shows what is playing and its buttons call
 // the same tools the assistant has. Text reaches the page through textContent
 // only, because names come from outside.
-export const PLAYER_URI = "ui://spotify/player.html";
+export const PLAYER_URI = "ui://spotify/player-v2.html";
 export const APP_SCRIPT_PATH = "/ui/mcp-app.js";
 /** Where Spotify serves its covers. */
 export const COVERS = "https://i.scdn.co";
@@ -135,13 +135,22 @@ function moveBar() {
   $("at").textContent = clock(position());
 }
 
+let retired = false; // A newer card took over.
+let starting = false; // Spotify took a play command and has not started yet.
+
 function show(next) {
+  if (retired) return;
   playing = next;
   since = Date.now();
   $("player").removeAttribute("aria-busy");
   $("now").hidden = $("device").hidden = !next;
   lock(false);
-  if (!next) return say("Nothing is playing. Open Spotify on a device, then ask for a song.", "", true);
+  if (!next) {
+    if (starting) say("Waiting for Spotify to start.");
+    else say("Nothing is playing. Open Spotify on a device, then ask for a song.", "", true);
+    return;
+  }
+  starting = false;
   say("");
   $("title").textContent = next.title;
   $("title").disabled = !next.link;
@@ -175,6 +184,18 @@ async function call(name, args = {}) {
   return answer;
 }
 
+/** An idle device takes some seconds to start, so a card with nothing to show looks again for half a minute. */
+async function watch() {
+  for (let i = 0; i < 12 && !playing && !retired; i++) {
+    await wait(2500);
+    if (playing || document.hidden) continue;
+    const now = await call("get_playback").then((answer) => answer.structuredContent?.playing, () => null);
+    if (now && !playing) show(now);
+  }
+  starting = false;
+  if (!playing && !retired && $("notice").dataset.tone !== "danger") show(null);
+}
+
 /** Asks again while Spotify still tells how things were before. */
 async function refresh(isNew = () => true) {
   try {
@@ -184,6 +205,7 @@ async function refresh(isNew = () => true) {
       if (isNew(now) || pause === 1000) return show(now);
     }
   } catch (error) {
+    if (retired) return;
     lock(false);
     say(error.message, "danger", true);
   }
@@ -225,12 +247,28 @@ $("volume").onchange = () => call("set_volume", { volume_percent: Number($("volu
 // Only a card on screen asks Spotify by itself, and only when the item ends.
 let asked = false;
 setInterval(() => {
+  if (retired) return;
   moveBar();
   const ended = playing?.is_playing && playing.duration_ms && position() >= playing.duration_ms;
   if (!ended) asked = false;
   else if (!asked && !busy && !document.hidden) { asked = true; wait(1000).then(() => refresh()); }
 }, 500);
-document.addEventListener("visibilitychange", () => { if (!document.hidden && playing && !busy) refresh(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && playing && !busy && !retired) refresh(); });
+
+function retire() {
+  retired = true;
+  $("now").hidden = $("device").hidden = true;
+  say("There is a newer player below.");
+}
+/** Each call of the tools brings another card. They compare the time of their results. */
+function elect(at) {
+  const channel = new BroadcastChannel("spotify-player");
+  channel.onmessage = ({ data }) => {
+    if (data > at) retire();
+    else if (data < at) channel.postMessage(at);
+  };
+  channel.postMessage(at);
+}
 
 let started = false;
 app.ontoolresult = (result) => {
@@ -240,10 +278,12 @@ app.ontoolresult = (result) => {
     $("player").removeAttribute("aria-busy");
     return say(result.content?.[0]?.text ?? "Spotify refused.", "danger", true);
   }
-  // Show at once what the tool said. After play it said nothing yet, and an
-  // old conversation shows how things were then, so ask in both cases.
-  if (result.structuredContent?.playing) show(result.structuredContent.playing);
-  wait(result.structuredContent ? 0 : 700).then(() => refresh());
+  // Show at once what the tool said, then ask: an old conversation shows how
+  // things were then.
+  starting = result.structuredContent?.starting === true;
+  show(result.structuredContent?.playing ?? null);
+  try { elect(result.structuredContent?.at ?? 0); } catch { /* A client without channels shows every player. */ }
+  refresh().then(() => { if (!playing) watch(); });
 };
 app.connect().then(() => style(app.getHostContext()), () => say("The player is not available here. Ask in the chat instead.", "danger"));
 </script></body></html>`;

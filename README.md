@@ -27,7 +27,7 @@ You ask in the chat ("play something by Nina Simone on the living room speaker",
 
 Every player tool takes an optional `device_id`. Reads are marked read-only; player commands are marked non-destructive, so clients can let them run without asking each time.
 
-In a client that shows [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview), such as claude.ai, `play` and `get_playback` also bring a **player card**: the cover, what is playing and where, and buttons to play, pause, skip, seek and set the volume. The buttons call the tools above.
+In a client that shows [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview), such as claude.ai, `play` and `get_playback` also bring a **player card**: the cover, what is playing and where, and buttons to play, pause, skip, seek and set the volume. The buttons call the tools above. Only the newest player in a chat stays active, and Claude can list the player on its Artifacts page, to open it without asking.
 
 ## How it works
 
@@ -128,6 +128,7 @@ npm run build       # wrangler dry run
 | `src/signin.ts`, `src/seal.ts` | The owner's sign-in and browser session |
 | `src/mcp.ts` | MCP tools and their schemas |
 | `src/player.ts` | The player card |
+| `src/icon.ts` | The server's icon |
 | `src/spotify.ts` | Spotify Web API client, token exchange, URI parsing |
 | `test/` | Tests and the simulated Spotify |
 

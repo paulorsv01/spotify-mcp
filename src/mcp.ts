@@ -3,6 +3,7 @@ import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@model
 import { McpServer } from "@modelcontextprotocol/server";
 import { getMcpAuthContext } from "agents/mcp/server";
 import { z } from "zod";
+import { ICON } from "./icon";
 import { COVERS, PLAYER_URI, type Playing, playerHtml } from "./player";
 import { type Fetcher, normalizeUri, SpotifyClient, SpotifyError, type SpotifyProps } from "./spotify";
 
@@ -27,6 +28,8 @@ type Item = {
   show?: { name?: string };
   images?: Image[];
   external_urls?: { spotify?: string };
+  /** The item asked for, when Spotify plays the version of another market. */
+  linked_from?: { uri?: string };
 };
 
 type Image = { url: string; width: number | null };
@@ -96,6 +99,41 @@ function playingOf({ item, device, is_playing, progress_ms, currently_playing_ty
   };
 }
 
+const playback = (client: SpotifyClient) => client.request<Player>("GET", "/me/player", { query: { additional_types: "track,episode" } });
+
+// Some clients give the assistant only the structured content, so it says all
+// that the text does. The card reads `playing`.
+function report(state: Player) {
+  const summary = {
+    is_playing: state.is_playing,
+    item: formatItem(state.item),
+    type: state.currently_playing_type,
+    progress_ms: state.progress_ms,
+    context: state.context ? { type: state.context.type, uri: state.context.uri } : null,
+    device: formatDevice(state.device),
+    shuffle: state.shuffle_state,
+    repeat: state.repeat_state,
+  };
+  return { ...json(summary), structuredContent: { ...summary, at: Date.now(), playing: playingOf(state) } };
+}
+
+const nothing = (message: string, starting = false) => ({ ...text(message), structuredContent: { message, starting, at: Date.now(), playing: null } });
+
+/**
+ * What plays after a play command, once Spotify reports it. A device that was
+ * idle takes some seconds; until then Spotify reports nothing, or the item from before.
+ */
+async function started(client: SpotifyClient, uris: string[], deviceId?: string): Promise<Player | null> {
+  for (const pause of [300, 500, 700, 1000, 1500, 2000]) {
+    await new Promise((done) => setTimeout(done, pause));
+    // Spotify took the command already, so a failure to read is not a failure to play.
+    const state = await playback(client).catch(() => null);
+    if (!state?.is_playing || (deviceId && state.device.id !== deviceId)) continue;
+    if (!uris.length || [state.item?.uri, state.item?.linked_from?.uri, state.context?.uri].some((uri) => uri && uris.includes(uri))) return state;
+  }
+  return null;
+}
+
 /** Resolves the Spotify client for the current MCP request. Tests pass their own. */
 export type ClientFactory = () => SpotifyClient;
 
@@ -111,7 +149,7 @@ const deviceId = z.string().min(1).max(100).optional().describe("Target device i
 
 export function createServer(clientFactory: ClientFactory = defaultClient()): McpServer {
   const server = new McpServer(
-    { name: "spotify", title: "Spotify", version: VERSION },
+    { name: "spotify", title: "Spotify", version: VERSION, icons: [ICON] },
     {
       instructions:
         "Controls the owner's Spotify playback (Premium required). Call get_playback to see what is playing and on which device. " +
@@ -139,25 +177,15 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
     server,
     "get_playback",
     {
-      title: "Get playback",
+      title: "Player",
       description: "What is playing now: track or episode, progress, device, volume, shuffle, repeat and the playing context (album or playlist).",
       annotations: READ,
-      _meta: withPlayer,
+      // The entry point lets the owner open the player without asking in a chat.
+      _meta: { ...withPlayer, "openai/ui": { entrypoints: [{ type: "global" }] } },
     },
     run(async (client) => {
-      const state = await client.request<Player>("GET", "/me/player", { query: { additional_types: "track,episode" } });
-      if (!state) return { ...text("Nothing is playing and no device is active."), structuredContent: { playing: null } };
-      const summary = json({
-        is_playing: state.is_playing,
-        item: formatItem(state.item),
-        type: state.currently_playing_type,
-        progress_ms: state.progress_ms,
-        context: state.context ? { type: state.context.type, uri: state.context.uri } : null,
-        device: formatDevice(state.device),
-        shuffle: state.shuffle_state,
-        repeat: state.repeat_state,
-      });
-      return { ...summary, structuredContent: { playing: playingOf(state) } };
+      const state = await playback(client);
+      return state ? report(state) : nothing("Nothing is playing and no device is active.");
     }),
   );
 
@@ -169,7 +197,8 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
       description:
         "Resumes playback, or starts something new. uri: one spotify:<type>:<id> or open.spotify.com link; a track or episode plays alone, " +
         "an album, playlist, artist or show plays as a context. uris: several tracks or episodes to play in order. " +
-        "offset: position in the album or playlist to start at (0-based). position_ms: where to start in the first item.",
+        "offset: position in the album or playlist to start at (0-based). position_ms: where to start in the first item. " +
+        "Answers with what is playing, so there is no need to call get_playback after it.",
       inputSchema: z.object({
         uri: z.string().max(300).optional(),
         uris: z.array(z.string().max(300)).min(1).max(100).optional(),
@@ -183,17 +212,17 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
     run(async (client, { uri, uris, offset, position_ms, device_id }) => {
       if (uri && uris) return failure("Pass either uri or uris, not both.");
       let body: Record<string, unknown> | undefined;
-      let label = "Resumed playback";
+      let targets: string[] = [];
       if (uris) {
         const list = uris.map((u) => normalizeUri(u));
         const bad = list.find((u) => u.type !== "track" && u.type !== "episode");
         if (bad) return failure(`uris takes only tracks and episodes; ${bad.uri} is a ${bad.type}. Pass it as uri instead.`);
-        body = { uris: list.map((u) => u.uri) };
-        label = `Playing ${list.length} item${list.length === 1 ? "" : "s"}`;
+        targets = list.map((u) => u.uri);
+        body = { uris: targets };
       } else if (uri) {
         const target = normalizeUri(uri);
         body = target.type === "track" || target.type === "episode" ? { uris: [target.uri] } : { context_uri: target.uri };
-        label = `Playing ${target.uri}`;
+        targets = [target.uri];
       }
       if (offset !== undefined) {
         if (!body?.context_uri) return failure("offset works only with an album, playlist or show uri.");
@@ -201,7 +230,8 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
       }
       if (position_ms !== undefined) body = { ...body, position_ms };
       await client.request("PUT", "/me/player/play", { query: { device_id }, body });
-      return text(`${label}.`);
+      const state = await started(client, targets, device_id);
+      return state ? report(state) : nothing("Spotify accepted it, but the device has not started yet. It can take some seconds more.", true);
     }),
   );
 

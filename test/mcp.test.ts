@@ -22,8 +22,8 @@ async function connect(spotify = fakeSpotify(), p = props()) {
   const client = new Client({ name: "test", version: "1.0.0" });
   await client.connect(clientSide);
   const call = async (name: string, args: Record<string, unknown> = {}) => {
-    const result = (await client.callTool({ name, arguments: args })) as { content: { text: string }[]; isError?: boolean; structuredContent?: { playing: Playing | null } };
-    return { text: result.content[0]!.text, isError: result.isError ?? false, playing: result.structuredContent?.playing };
+    const result = (await client.callTool({ name, arguments: args })) as { content: { text: string }[]; isError?: boolean; structuredContent?: { playing: Playing | null; [key: string]: unknown } };
+    return { text: result.content[0]!.text, isError: result.isError ?? false, playing: result.structuredContent?.playing, structured: result.structuredContent };
   };
   return { client, call, spotify };
 }
@@ -64,7 +64,7 @@ describe("playback", () => {
     const { call, spotify } = await connect();
     await call("play", { uri: "https://open.spotify.com/intl-pt/track/4uLU6hMCjMI75M1A2tKUQC?si=abc" });
     await call("play", { uri: "spotify:album:1DFixLWuPkv3KT3TnV35m3", offset: 2, device_id: "dev-1" });
-    const [first, second] = spotify.playerCalls();
+    const [first, second] = spotify.playerCalls().filter(({ method }) => method === "PUT");
     expect(first!.body).toEqual({ uris: ["spotify:track:4uLU6hMCjMI75M1A2tKUQC"] });
     expect(second!.body).toEqual({ context_uri: "spotify:album:1DFixLWuPkv3KT3TnV35m3", offset: { position: 2 } });
     expect(second!.url.searchParams.get("device_id")).toBe("dev-1");
@@ -72,7 +72,7 @@ describe("playback", () => {
 
   it("resumes with no body and refuses offset without a context", async () => {
     const { call, spotify } = await connect();
-    expect((await call("play")).text).toBe("Resumed playback.");
+    expect((await call("play")).isError).toBe(false);
     expect(spotify.playerCalls()[0]!.body).toBeUndefined();
     expect((await call("play", { uri: "spotify:track:4uLU6hMCjMI75M1A2tKUQC", offset: 1 })).isError).toBe(true);
   });
@@ -141,10 +141,37 @@ describe("the player card", () => {
     expect(contents[0]).toMatchObject({ mimeType: "text/html;profile=mcp-app", _meta: { ui: { csp: { resourceDomains: expect.arrayContaining(["https://i.scdn.co"]) } } } });
   });
 
+  it("shows what plays right after play, even when an idle device takes a moment", async () => {
+    const { call } = await connect(fakeSpotify({ slowStart: 2 }));
+    const { playing, text } = await call("play", { uri: "spotify:album:1DFixLWuPkv3KT3TnV35m3" });
+    expect(playing).toMatchObject({ title: "Song", is_playing: true });
+    expect(JSON.parse(text)).toMatchObject({ context: { uri: "spotify:album:1DFixLWuPkv3KT3TnV35m3" } });
+  });
+
+  it("does not show the item from before, nor fail, when the new one is not reported in time", async () => {
+    const { call } = await connect();
+    expect(await call("play", { uri: "spotify:track:0VjIjW4GlUZAMYd2vXMi3b" })).toMatchObject({ isError: false, playing: null, structured: { starting: true } });
+  });
+
+  it("can be opened without a chat, under an icon that Claude accepts", async () => {
+    const { client } = await connect();
+    const { tools } = await client.listTools();
+    expect(tools.find(({ name }) => name === "get_playback")!._meta!["openai/ui"]).toEqual({ entrypoints: [{ type: "global" }] });
+    const server = client.getServerVersion()!;
+    expect(server.icons![0]!.src).toMatch(/^data:image\/png;base64,/);
+    // Past about 16,000 characters Claude drops the whole description.
+    expect(JSON.stringify(server).length).toBeLessThan(16_000);
+  });
+
   it("gets a cover of the right size and what the device allows", async () => {
     const { playing } = await (await connect()).call("get_playback");
     expect(playing).toMatchObject({ title: "Song", by: "Artist", from: "Album", cover: "https://i.scdn.co/image/300", device: { name: "Laptop", volume_percent: 40 } });
     expect(playing!.can).toEqual({ toggle: true, next: true, previous: true, seek: true, volume: true });
+  });
+
+  it("tells an assistant that reads only the structured content all that the text says", async () => {
+    const { text, structured } = await (await connect()).call("get_playback");
+    expect(structured).toMatchObject(JSON.parse(text));
   });
 
   it("offers no control that Spotify would refuse", async () => {
