@@ -8,17 +8,25 @@
   "preview_urls": false,
   "upload_source_maps": false,
   "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
-  "durable_objects": { "bindings": [{ "name": "ENROLLMENT", "class_name": "Enrollment" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Enrollment"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Enrollment"] },
+    { "tag": "v2", "deleted_classes": ["Enrollment"] }
+  ],
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],
   "vars": {
     // Self-hosting: MCP_RESOURCE is the public URL of /mcp on your Worker.
     // Spotify's Redirect URI is the same origin + /callback.
     "MCP_RESOURCE": "https://spotify-mcp.your-subdomain.workers.dev/mcp",
+    // The OpenID Connect provider that signs you in, this Worker's client id
+    // there, and your account (the `sub` of its ID token). Register the redirect
+    // URI <origin of MCP_RESOURCE>/auth/callback.
+    "OIDC_ISSUER": "https://accounts.google.com",
+    "OIDC_CLIENT_ID": "<set me>",
+    "OWNER_ID": "<set me>",
     // Optional: comma-separated Spotify user IDs allowed to connect. Empty means
     // anyone your Spotify app lets sign in (Development Mode: the users you added).
     "ALLOWED_SPOTIFY_USERS": ""
   }
-  // Secrets (never in this file): SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET and OWNER_TOKEN_SHA256,
-  // set with `npx wrangler secret put <NAME>`.
+  // Secrets (never in this file): SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, SESSION_SECRET and,
+  // if the provider gives one, OIDC_CLIENT_SECRET. Set them with `npx wrangler secret put <NAME>`.
 }

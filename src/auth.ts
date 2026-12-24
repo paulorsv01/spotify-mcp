@@ -1,6 +1,6 @@
-import { validOwner } from "./enrollment";
 import { AuthorizationError, authorizationErrorRedirect, CimdFetchError, type ConsentDescription, type OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { authorizeUrl, type Credentials, exchangeCode, fetchProfile, SpotifyError, type SpotifyProps } from "./spotify";
+import { askToSignIn, finishSignIn, SIGN_IN_PATH, signedIn, SignInError } from "./signin";
 
 export type AuthEnv = Env & { OAUTH_PROVIDER: OAuthHelpers };
 
@@ -48,6 +48,8 @@ button.primary{border:none;font-weight:600;background:#1db954;color:#000}
   );
 }
 
+const signInProblem = (error: SignInError) => page(error.status, `<title>Not signed in</title><h1>Not signed in</h1><p>${escape(error.message)}</p>`);
+
 const notFound = () => new Response("Not found", { status: 404 });
 
 export function credentials(env: Env): Credentials | undefined {
@@ -80,9 +82,8 @@ function consentPage(details: ConsentDescription, handle: string, redirect: { ho
 <p>Access goes to ${where}.</p>
 <p class="meta">It can see what is playing and your devices, and play, pause, skip, seek, change volume, shuffle, repeat and the queue. It cannot change your library or playlists. Next you sign in to Spotify.</p>
 <form method="post">
-  <label>Owner token <input type="password" name="owner" autocomplete="off" required></label>
   <input type="hidden" name="handle" value="${escape(handle)}">
-  <div class="actions"><button class="primary" name="decision" value="approve">Continue to Spotify</button> <button name="decision" value="deny" formnovalidate>Deny</button></div>
+  <div class="actions"><button class="primary" name="decision" value="approve">Continue to Spotify</button> <button name="decision" value="deny">Deny</button></div>
 </form>`;
 }
 
@@ -90,6 +91,8 @@ async function authorize(request: Request, env: AuthEnv): Promise<Response> {
   const oauth = env.OAUTH_PROVIDER;
   const creds = credentials(env);
   if (!creds) return page(500, "<p>This server is missing <code>SPOTIFY_CLIENT_ID</code> or <code>SPOTIFY_CLIENT_SECRET</code>. Set them with <code>wrangler secret put</code>.</p>");
+
+  if (!(await signedIn(request, env))) return askToSignIn(request, env);
 
   if (request.method === "GET") {
     const authRequest = await oauth.parseAuthRequest(request);
@@ -108,9 +111,6 @@ async function authorize(request: Request, env: AuthEnv): Promise<Response> {
   if (form.get("decision") !== "approve") {
     const denied = await oauth.denyConsent(request, handle);
     return new Response(null, { status: 302, headers: denied.headers });
-  }
-  if (!(await validOwner(env, String(form.get("owner") ?? "").trim()))) {
-    return page(403, "<p>Invalid owner token.</p>");
   }
   const approved = await oauth.approveConsent(request, handle, { scope: [] });
   // The library binds `state` to this browser with a cookie and returns the
@@ -183,10 +183,12 @@ export const defaultHandler = {
     const { pathname } = new URL(request.url);
     try {
       if (pathname === "/" && request.method === "GET") return home(env);
+      if (pathname === SIGN_IN_PATH && request.method === "GET") return await finishSignIn(request, env);
       if (pathname === "/authorize") return await authorize(request, env);
       if (pathname === CALLBACK_PATH && request.method === "GET") return await callback(request, env);
       return notFound();
     } catch (error) {
+      if (error instanceof SignInError) return signInProblem(error);
       if (error instanceof AuthorizationError && error.redirectTo) return Response.redirect(error.redirectTo, 302);
       if (error instanceof AuthorizationError || error instanceof CimdFetchError) {
         const message = error instanceof AuthorizationError ? error.description : "This app could not be verified.";

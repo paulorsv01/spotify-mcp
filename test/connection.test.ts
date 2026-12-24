@@ -1,10 +1,12 @@
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
+import { startSession } from "../src/signin";
+import { fakeProvider } from "./fake-provider";
 
 const base = new URL(env.MCP_RESOURCE).origin;
 const worker = exports.default as { fetch(request: Request): Promise<Response> };
 
-it("closes enrollment after consent and token exchange but lets the client refresh", async () => {
+it("connects a client once the owner is signed in, and lets it refresh", async () => {
   const redirectUri = "https://chatgpt.com/connector_platform_oauth_redirect";
   const registered = await worker.fetch(
     new Request(`${base}/oauth/register`, {
@@ -18,25 +20,30 @@ it("closes enrollment after consent and token exchange but lets the client refre
   for (const [k, v] of Object.entries({ response_type: "code", client_id, redirect_uri: redirectUri, code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", scope: "offline_access", code_challenge_method: "S256", state: "s" })) {
     url.searchParams.set(k, v);
   }
-  const consent = await worker.fetch(new Request(url));
+  const provider = vi.spyOn(globalThis, "fetch").mockImplementation(fakeProvider(env.OWNER_ID).fetcher);
+  const stranger = await worker.fetch(new Request(url, { redirect: "manual" }));
+  expect(stranger.headers.get("Location")).toContain(env.OIDC_ISSUER);
+  provider.mockRestore();
+  const owner = (await startSession(env)).split(";")[0]!;
+  const consent = await worker.fetch(new Request(url, { headers: { Cookie: owner } }));
   expect(consent.status).toBe(200);
   const html = await consent.text();
   const handle = /name="handle" value="([^"]+)"/.exec(html)![1]!;
-  const cookie = consent.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+  const consentCookie = consent.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+  const cookie = `${owner}; ${consentCookie}`;
 
-  const wrong = await worker.fetch(
-    new Request(url, { method: "POST", headers: { Cookie: cookie }, body: new URLSearchParams({ handle, decision: "approve", owner: "wrong" }) }),
+  const unsigned = await worker.fetch(
+    new Request(url, { method: "POST", headers: { Cookie: consentCookie }, body: new URLSearchParams({ handle, decision: "approve" }) }),
   );
-  expect(wrong.status).toBe(403);
+  expect(unsigned.status).toBe(403);
   const approved = await worker.fetch(
-    new Request(url, { method: "POST", redirect: "manual", headers: { Cookie: cookie }, body: new URLSearchParams({ handle, decision: "approve", owner: "test-owner" }) }),
+    new Request(url, { method: "POST", redirect: "manual", headers: { Cookie: cookie }, body: new URLSearchParams({ handle, decision: "approve" }) }),
   );
   // A redirect chain from the form POST can be blocked on the final hop to ChatGPT.
   expect(approved.status).toBe(200);
   expect(approved.headers.has("Location")).toBe(false);
   expect(approved.headers.get("Referrer-Policy")).toBe("no-referrer");
   const handoff = await approved.text();
-  expect(handoff).not.toContain("test-owner");
   const link = /<a href="([^"]+)"/.exec(handoff)![1]!;
   expect(handoff).toContain(`http-equiv="refresh" content="0;url=${link}"`);
   const spotify = new URL(link.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code))));
@@ -71,9 +78,6 @@ it("closes enrollment after consent and token exchange but lets the client refre
     expect(issued.status).toBe(200);
     const { refresh_token } = await issued.json() as { refresh_token: string };
     expect(refresh_token).toBeTruthy();
-    for (const path of ["/", "/authorize", "/callback", "/oauth/register"]) {
-      expect((await worker.fetch(new Request(base + path))).status).toBe(404);
-    }
     const refreshed = await exchange({ grant_type: "refresh_token", refresh_token });
     expect(refreshed.status).toBe(200);
     expect(await refreshed.json()).toHaveProperty("access_token");

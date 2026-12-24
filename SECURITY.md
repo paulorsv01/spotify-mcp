@@ -17,6 +17,7 @@ Only the latest commit on `main` is supported. Self-hosters should redeploy from
 ## What is in scope
 
 - Getting an OAuth code or token to a redirect outside the allowed hosts
+- Signing in as the owner with another account of the provider, or connecting a client without the owner's consent
 - Completing the Spotify sign-in in another person's browser (state or consent binding)
 - Reading stored Spotify tokens from outside the OAuth grant
 - Connecting with a Spotify account outside `ALLOWED_SPOTIFY_USERS` when it is set
@@ -25,5 +26,7 @@ Out of scope: Spotify's and Cloudflare's own services, and attacks that need the
 
 ## For self-hosters
 
+- Whoever controls the account in `OWNER_ID` can connect clients. Protect it with two-factor authentication or a passkey.
+- Changing `SESSION_SECRET` signs every browser out. It does not disconnect clients.
 - Keep `SPOTIFY_CLIENT_SECRET` only in `wrangler secret`. If it leaks, rotate it in the Spotify dashboard and set the new one.
 - To cut every connection, remove the app in **Spotify → Account → Manage apps**.

@@ -1,7 +1,7 @@
-import { enrollment } from "../src/enrollment";
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { allowedUser, checkRedirect } from "../src/auth";
+import { startSession } from "../src/signin";
 
 const base = new URL(env.MCP_RESOURCE).origin;
 const worker = exports.default as { fetch(request: Request): Promise<Response> };
@@ -53,7 +53,7 @@ describe("worker", () => {
     for (const [k, v] of Object.entries({ response_type: "code", client_id, redirect_uri: "https://evil.example/cb", code_challenge: "x".repeat(43), code_challenge_method: "S256", state: "s" })) {
       url.searchParams.set(k, v);
     }
-    const response = await worker.fetch(new Request(url));
+    const response = await worker.fetch(new Request(url, { headers: { Cookie: (await startSession(env)).split(";")[0]! } }));
     expect(response.status).toBe(400);
     expect(await response.text()).toMatch(/only accepts connections/);
   });
@@ -62,9 +62,4 @@ describe("worker", () => {
     const response = await worker.fetch(new Request(`${base}/callback?code=abc&state=forged`, { redirect: "manual" }));
     expect(response.status).toBe(400);
   });
-});
-
-it("allows one claim across simultaneous exchanges", async () => {
-  const gate = enrollment({ ...env, OWNER_TOKEN_SHA256: "a".repeat(64) })!;
-  expect((await Promise.all([gate.claim(), gate.claim()])).filter(Boolean)).toHaveLength(1);
 });

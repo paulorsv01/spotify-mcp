@@ -29,10 +29,10 @@ Every player tool takes an optional `device_id`. Reads are marked read-only; pla
 
 ## How it works
 
-- **Connect:** your client opens `/authorize` on the Worker, where you enter your single-use owner token before signing in to Spotify. Spotify returns to `/callback`; the Worker swaps the code for tokens and finishes the OAuth flow with your client. Only redirects to `claude.ai`, `claude.com`, `chatgpt.com`, or loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) can receive a code.
+- **Connect:** your client opens `/authorize` on the Worker, where you sign in as the owner through your OpenID Connect provider and allow the client before signing in to Spotify. Spotify returns to `/callback`; the Worker swaps the code for tokens and finishes the OAuth flow with your client. Only redirects to `claude.ai`, `claude.com`, `chatgpt.com`, or loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) can receive a code.
 - **Scopes:** `user-read-playback-state`, `user-modify-playback-state`, `user-read-currently-playing`. Nothing else: the connector cannot read or change your library or playlists.
 - **Tokens:** the Spotify access and refresh tokens live inside the OAuth grant in Workers KV, encrypted by [`workers-oauth-provider`](https://github.com/cloudflare/workers-oauth-provider) with a key derived from the token your client holds. The Worker issues access tokens that expire just before Spotify's, so each client refresh also refreshes the Spotify token. A connection lasts while it is used: each refresh extends it by 90 days.
-- **Who can connect:** in Development Mode, Spotify only lets the users you add under **User Management** sign in to your app. For a stricter list, set `ALLOWED_SPOTIFY_USERS` to Spotify user IDs.
+- **Who can connect:** only the account in `OWNER_ID`, which stays signed in for 30 days in that browser. In Development Mode, Spotify also only lets the users you add under **User Management** sign in to your app. For a stricter list, set `ALLOWED_SPOTIFY_USERS` to Spotify user IDs.
 - **Errors:** Spotify's answers come back as plain messages the assistant can act on ("No active Spotify device… call list_devices", "Premium is required", rate limits with the retry time).
 
 ## Self-host
@@ -50,7 +50,15 @@ You need a Cloudflare account (Workers Free is enough), a Spotify **Premium** ac
 > [!IMPORTANT]
 > Since February 2026, Development Mode apps need the app owner to have Premium, allow 5 users per app and one Development Mode app per developer, and `search` returns at most 10 results per type. See Spotify's [migration guide](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide).
 
-### 2. Configure and test
+### 2. Choose who signs you in
+
+Any [OpenID Connect](https://openid.net/developers/how-connect-works/) provider that supports the code flow with PKCE works. The Worker trusts it to say who you are, and only one account, yours, gets in.
+
+1. Create a client (web application) with the redirect URI `https://spotify-mcp.<your-subdomain>.workers.dev/auth/callback`. With Google, that is [Google Auth Platform → Clients](https://console.cloud.google.com/auth/clients).
+2. In `wrangler.jsonc`, set `OIDC_ISSUER` to the provider's issuer (for Google, `https://accounts.google.com`) and `OIDC_CLIENT_ID` to the client's id. If the provider gives a client secret, it goes in the secret `OIDC_CLIENT_SECRET`.
+3. Leave `OWNER_ID` as it is until the first deploy. Then open the address in step 5: the Worker refuses you and shows your account's id. Put that id in `OWNER_ID` and deploy again.
+
+### 3. Configure and test
 
 ```sh
 git clone https://github.com/<you>/spotify-mcp.git   # your fork
@@ -62,46 +70,40 @@ npm test                         # workerd tests against a simulated Spotify
 
 In `wrangler.jsonc`, set `MCP_RESOURCE` to `https://spotify-mcp.<your-subdomain>.workers.dev/mcp`. It must have the same origin as the Redirect URI.
 
-### 3. Deploy
+### 4. Deploy
 
 ```bash
 npx wrangler login
 npx wrangler deploy                              # creates the Worker and the OAUTH_KV namespace
 npx wrangler secret put SPOTIFY_CLIENT_ID        # paste the Client ID
 npx wrangler secret put SPOTIFY_CLIENT_SECRET    # paste the Client secret
-# Generate a random token in a password manager, then paste it at the hidden prompt (Bash).
-read -rs -p "Owner token: " TOKEN
-printf %s "$TOKEN" | shasum -a 256 | cut -d" " -f1 | npx wrangler secret put OWNER_TOKEN_SHA256
-unset TOKEN
+npx wrangler secret put OIDC_CLIENT_SECRET       # only if your provider gave one
+openssl rand -base64 32 | npx wrangler secret put SESSION_SECRET   # signs your browser session
 ```
 
 Open `https://spotify-mcp.<your-subdomain>.workers.dev/`: it shows the connector URL.
 
-### Single-use enrollment
+### 5. Connect
 
-Enter the original token on the consent page. The first authorization code exchange closes registration,
-consent and callback routes. Existing refresh tokens keep working. To allow one more
-connection, set a fresh digest. Removing the secret closes enrollment immediately.
-Rotating or removing it does not revoke existing clients.
-
-### 4. Connect
-
-- **Claude (claude.ai, desktop, mobile):** Settings → Connectors → **Add custom connector**, URL `https://spotify-mcp.<your-subdomain>.workers.dev/mcp`. Click **Connect**, enter the owner token on your Worker, then sign in to Spotify.
+- **Claude (claude.ai, desktop, mobile):** Settings → Connectors → **Add custom connector**, URL `https://spotify-mcp.<your-subdomain>.workers.dev/mcp`. Click **Connect**, sign in as the owner, allow the client, then sign in to Spotify.
 - **Claude Code:** `claude mcp add --transport http spotify https://spotify-mcp.<your-subdomain>.workers.dev/mcp`, then `/mcp` to sign in.
-- **ChatGPT:** add a custom MCP connector at [ChatGPT Plugins](https://chatgpt.com/plugins) with the same URL and OAuth dynamic registration. Enter the owner token only on your Worker.
+- **ChatGPT:** add a custom MCP connector at [ChatGPT Plugins](https://chatgpt.com/plugins) with the same URL and OAuth dynamic registration.
 
 Spotify must be open on at least one device (phone, computer, speaker) for playback commands to have a target.
 
 ### Custom domain (optional)
 
-Set `"workers_dev": false`, add `"routes": [{ "pattern": "spotify.example.com", "custom_domain": true }]`, change `MCP_RESOURCE` and the Spotify Redirect URI to that domain, and deploy again.
+Set `"workers_dev": false`, add `"routes": [{ "pattern": "spotify.example.com", "custom_domain": true }]`, change `MCP_RESOURCE` and both redirect URIs (Spotify's and your provider's) to that domain, and deploy again.
 
 ## Updates
 
 Deploy the updated code to the same Worker. Keep its MCP URL, Spotify app,
-OAuth KV namespace and Enrollment Durable Object binding. Code updates preserve
-existing grants and the enrollment lock. Reconnect if authorization expires,
+and OAuth KV namespace. Code updates preserve existing grants. Reconnect if authorization expires,
 is revoked or you request new Spotify permissions.
+
+### From 0.1.0
+
+The owner token is gone. Follow step 2, set `SESSION_SECRET`, deploy, and delete the old secret with `npx wrangler secret delete OWNER_TOKEN_SHA256`. Connected clients keep working. The deploy also deletes the `Enrollment` Durable Object, which only remembered that a token had been used.
 
 ## Shut down
 
@@ -121,6 +123,7 @@ npm run build       # wrangler dry run
 |---|---|
 | `src/index.ts` | Worker entry: OAuth provider, token refresh, MCP endpoint |
 | `src/auth.ts` | `/authorize` consent page, Spotify sign-in and `/callback` |
+| `src/signin.ts`, `src/seal.ts` | The owner's sign-in and browser session |
 | `src/mcp.ts` | MCP tools and their schemas |
 | `src/spotify.ts` | Spotify Web API client, token exchange, URI parsing |
 | `test/` | Tests and the simulated Spotify |
