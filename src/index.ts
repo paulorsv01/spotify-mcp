@@ -2,8 +2,8 @@ import { env } from "cloudflare:workers";
 import { GrantType, OAuthError, OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { createMcpHandler } from "agents/mcp/server";
 import { type AuthEnv, credentials, defaultHandler } from "./auth";
+import { APP_SCRIPT_PATH } from "./frame";
 import { createServer } from "./mcp";
-import { APP_SCRIPT_PATH } from "./player";
 import { refreshTokens, SpotifyError, type SpotifyProps } from "./spotify";
 import appScript from "./ui/mcp-app.vendor.js";
 

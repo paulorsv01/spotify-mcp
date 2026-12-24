@@ -15,6 +15,7 @@ You ask in the chat ("play something by Nina Simone on the living room speaker",
 | Tool | What it does |
 |---|---|
 | `get_playback` | What is playing: track or episode, progress, device, volume, shuffle, repeat, context |
+| `show_player` | Shows the player card, for when you ask to see or control the player |
 | `play` | Resume, or play a URI or `open.spotify.com` link: a track or episode alone, an album, playlist, artist or show as a context (with `offset`), or a list of `uris`; optional `position_ms` |
 | `pause`, `next_track`, `previous_track` | Basic transport |
 | `seek` | Jump to a position, in ms |
@@ -27,7 +28,7 @@ You ask in the chat ("play something by Nina Simone on the living room speaker",
 
 Every player tool takes an optional `device_id`. Reads are marked read-only; player commands are marked non-destructive, so clients can let them run without asking each time.
 
-In a client that shows [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview), such as claude.ai, `play` and `get_playback` also bring a **player card**: the cover, what is playing and where, and buttons to play, pause, skip, seek and set the volume. The buttons call the tools above. Only the newest player in a chat stays active, and Claude can list the player on its Artifacts page, to open it without asking.
+In a client that shows [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview), such as claude.ai, `play` and `show_player` bring a **player card**: the cover, what is playing and where, and buttons to play, pause, skip, seek and set the volume. The buttons call the tools above. No other tool brings a card: while the card is on screen, it asks Spotify every 15 seconds and shows what changed. After 5 minutes with nothing playing and nothing new it stops, until you come back to it. Only the newest player in a chat stays open, and the ones before it fold into a line. Claude can list the player on its Artifacts page, to open it without asking.
 
 ## How it works
 
@@ -128,6 +129,7 @@ npm run build       # wrangler dry run
 | `src/signin.ts`, `src/seal.ts` | The owner's sign-in and browser session |
 | `src/mcp.ts` | MCP tools and their schemas |
 | `src/player.ts` | The player card |
+| `src/frame.ts` | The frame of the card: look, connection to the chat, folding |
 | `src/icon.ts` | The server's icon |
 | `src/spotify.ts` | Spotify Web API client, token exchange, URI parsing |
 | `test/` | Tests and the simulated Spotify |

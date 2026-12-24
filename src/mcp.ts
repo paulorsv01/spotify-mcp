@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { getMcpAuthContext } from "agents/mcp/server";
 import { z } from "zod";
 import { ICON } from "./icon";
-import { COVERS, PLAYER_URI, type Playing, playerHtml } from "./player";
+import { COVERS, OLD_PLAYER_URIS, PLAYER_URI, type Playing, playerHtml } from "./player";
 import { type Fetcher, normalizeUri, SpotifyClient, SpotifyError, type SpotifyProps } from "./spotify";
 
 export const VERSION = "0.1.0";
@@ -140,7 +140,7 @@ export type ClientFactory = () => SpotifyClient;
 export function defaultClient(fetcher: Fetcher = fetch): ClientFactory {
   return () => {
     const props = getMcpAuthContext()?.props as SpotifyProps | undefined;
-    if (!props?.accessToken) throw new SpotifyError("Not connected to Spotify. Reconnect the connector.", 401);
+    if (!props?.accessToken) throw new SpotifyError("Not connected to Spotify: reconnect the connector.", 401);
     return new SpotifyClient(props, { clientId: env.SPOTIFY_CLIENT_ID, clientSecret: env.SPOTIFY_CLIENT_SECRET }, fetcher);
   };
 }
@@ -153,6 +153,7 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
     {
       instructions:
         "Controls the owner's Spotify playback (Premium required). Call get_playback to see what is playing and on which device. " +
+        "play brings a player card, which then keeps itself up to date: call show_player only when the owner asks to see or control the player. " +
         "If a command fails with no active device, call list_devices and pass a device_id, or use transfer_playback. " +
         "To play something by name, call search first and pass the result's uri to play.",
     },
@@ -170,23 +171,38 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
       }
     };
 
-  // Where a client shows cards, these two come with the player.
+  const now = run(async (client) => {
+    const state = await playback(client);
+    return state ? report(state) : nothing("Nothing is playing and no device is active.");
+  });
+
+  // The card reads this one too.
+  server.registerTool(
+    "get_playback",
+    {
+      title: "What is playing",
+      description: "What is playing now: track or episode, progress, device, volume, shuffle, repeat and the playing context (album or playlist).",
+      annotations: READ,
+    },
+    now,
+  );
+
+  // Where a client shows cards, each call of these two brings the player.
   const withPlayer = { ui: { resourceUri: PLAYER_URI } };
 
   registerAppTool(
     server,
-    "get_playback",
+    "show_player",
     {
       title: "Player",
-      description: "What is playing now: track or episode, progress, device, volume, shuffle, repeat and the playing context (album or playlist).",
+      description:
+        "Shows the owner a player card with controls. Only when the owner asks to see or control the player, " +
+        "never after play, which brings it. To know what is playing, call get_playback.",
       annotations: READ,
       // The entry point lets the owner open the player without asking in a chat.
       _meta: { ...withPlayer, "openai/ui": { entrypoints: [{ type: "global" }] } },
     },
-    run(async (client) => {
-      const state = await playback(client);
-      return state ? report(state) : nothing("Nothing is playing and no device is active.");
-    }),
+    now,
   );
 
   registerAppTool(
@@ -198,7 +214,7 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
         "Resumes playback, or starts something new. uri: one spotify:<type>:<id> or open.spotify.com link; a track or episode plays alone, " +
         "an album, playlist, artist or show plays as a context. uris: several tracks or episodes to play in order. " +
         "offset: position in the album or playlist to start at (0-based). position_ms: where to start in the first item. " +
-        "Answers with what is playing, so there is no need to call get_playback after it.",
+        "Answers with what is playing, and brings the player card, so there is no need to call get_playback or show_player after it.",
       inputSchema: z.object({
         uri: z.string().max(300).optional(),
         uris: z.array(z.string().max(300)).min(1).max(100).optional(),
@@ -422,9 +438,11 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
 
   const origin = new URL(env.MCP_RESOURCE).origin;
   const _meta = { ui: { csp: { resourceDomains: [origin, COVERS] }, prefersBorder: false } };
-  registerAppResource(server, "Player", PLAYER_URI, { description: "What is playing, with its controls.", _meta }, async () => ({
-    contents: [{ uri: PLAYER_URI, mimeType: RESOURCE_MIME_TYPE, text: playerHtml(origin), _meta }],
-  }));
+  for (const uri of [PLAYER_URI, ...OLD_PLAYER_URIS]) {
+    registerAppResource(server, "Player", uri, { description: "What is playing, with its controls.", _meta }, async () => ({
+      contents: [{ uri, mimeType: RESOURCE_MIME_TYPE, text: playerHtml(origin), _meta }],
+    }));
+  }
 
   return server;
 }

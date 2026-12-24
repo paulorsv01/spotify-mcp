@@ -2,7 +2,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { describe, expect, it } from "vitest";
 import { createServer } from "../src/mcp";
-import type { Playing } from "../src/player";
+import { OLD_PLAYER_URIS, type Playing } from "../src/player";
 import { normalizeUri, SpotifyClient, type SpotifyProps } from "../src/spotify";
 import { fakeSpotify } from "./fake-spotify";
 
@@ -33,7 +33,7 @@ describe("tools", () => {
     const { tools } = await (await connect()).client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       "add_to_queue", "get_playback", "get_queue", "list_devices", "next_track", "pause", "play",
-      "previous_track", "search", "seek", "set_repeat", "set_shuffle", "set_volume", "transfer_playback",
+      "previous_track", "search", "seek", "set_repeat", "set_shuffle", "set_volume", "show_player", "transfer_playback",
     ]);
     for (const tool of tools) {
       expect(typeof tool.annotations?.readOnlyHint, tool.name).toBe("boolean");
@@ -41,7 +41,7 @@ describe("tools", () => {
       expect(typeof tool.annotations?.openWorldHint, tool.name).toBe("boolean");
     }
     const reads = tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name).sort();
-    expect(reads).toEqual(["get_playback", "get_queue", "list_devices", "search"]);
+    expect(reads).toEqual(["get_playback", "get_queue", "list_devices", "search", "show_player"]);
   });
 });
 
@@ -132,13 +132,25 @@ describe("playback", () => {
 });
 
 describe("the player card", () => {
-  it("comes with play and get_playback, and may load covers", async () => {
+  it("comes only when music starts or the owner asks for it, and may load covers", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
     const uriOf = (tool: (typeof tools)[number]) => (tool._meta?.ui as { resourceUri?: string } | undefined)?.resourceUri;
-    expect(tools.filter(uriOf).map(({ name }) => name).sort()).toEqual(["get_playback", "play"]);
+    expect(tools.filter(uriOf).map(({ name }) => name).sort()).toEqual(["play", "show_player"]);
     const { contents } = await client.readResource({ uri: uriOf(tools.find(({ name }) => name === "play")!)! });
     expect(contents[0]).toMatchObject({ mimeType: "text/html;profile=mcp-app", _meta: { ui: { csp: { resourceDomains: expect.arrayContaining(["https://i.scdn.co"]) } } } });
+  });
+
+  it("still opens in old conversations", async () => {
+    const { client } = await connect();
+    for (const uri of OLD_PLAYER_URIS) {
+      expect((await client.readResource({ uri })).contents[0]).toMatchObject({ uri, mimeType: "text/html;profile=mcp-app" });
+    }
+  });
+
+  it("gets from show_player what get_playback tells", async () => {
+    const { call } = await connect();
+    expect(await call("show_player")).toMatchObject({ isError: false, playing: (await call("get_playback")).playing });
   });
 
   it("shows what plays right after play, even when an idle device takes a moment", async () => {
@@ -156,7 +168,7 @@ describe("the player card", () => {
   it("can be opened without a chat, under an icon that Claude accepts", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
-    expect(tools.find(({ name }) => name === "get_playback")!._meta!["openai/ui"]).toEqual({ entrypoints: [{ type: "global" }] });
+    expect(tools.find(({ name }) => name === "show_player")!._meta!["openai/ui"]).toEqual({ entrypoints: [{ type: "global" }] });
     const server = client.getServerVersion()!;
     expect(server.icons![0]!.src).toMatch(/^data:image\/png;base64,/);
     // Past about 16,000 characters Claude drops the whole description.

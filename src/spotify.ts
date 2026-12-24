@@ -96,7 +96,7 @@ async function apiError(response: Response): Promise<SpotifyError> {
   if (reason && HINTS[reason]) return new SpotifyError(HINTS[reason], response.status, reason);
   switch (response.status) {
     case 401:
-      return new SpotifyError("Spotify rejected the access token. Reconnect the connector.", 401, reason);
+      return new SpotifyError("Spotify rejected the access token: reconnect the connector.", 401, reason);
     case 403:
       return new SpotifyError(
         `Spotify refused this action (${message}). Playback control needs Premium, and a Development Mode app only works for users added under User Management in the Spotify developer dashboard.`,
