@@ -5,13 +5,13 @@ import { getMcpAuthContext } from "agents/mcp/server";
 import { z } from "zod";
 import { ICON } from "./icon";
 import { COVERS, OLD_PLAYER_URIS, PLAYER_URI, type Playing, playerHtml } from "./player";
+import { sessionPlaylist, sessionTracks } from "./session";
 import { type Fetcher, normalizeUri, SpotifyClient, SpotifyError, type SpotifyProps } from "./spotify";
 
 export const VERSION = "0.1.0";
 
 // Every tool states all three hints, so clients can decide which calls need
-// approval. Player commands change what plays on the owner's devices but
-// cannot lose data, so none is destructive.
+// approval. Starting a session replaces the previous session playlist.
 export const READ = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
 export const CONTROL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
 
@@ -212,7 +212,7 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
       title: "Play",
       description:
         "Resumes playback, or starts something new. uri: one spotify:<type>:<id> or open.spotify.com link; a track or episode plays alone, " +
-        "an album, playlist, artist or show plays as a context. uris: several tracks or episodes to play in order. " +
+        "an album, playlist, artist or show plays as a context. uris: several tracks or episodes to play in order. Use start_session instead for a list you can extend later. " +
         "offset: position in the album or playlist to start at (0-based). position_ms: where to start in the first item. " +
         "Answers with what is playing, and brings the player card, so there is no need to call get_playback or show_player after it.",
       inputSchema: z.object({
@@ -368,21 +368,66 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
     }),
   );
 
+  const batch = z.array(z.string().max(300)).min(1).max(100);
+
   server.registerTool(
     "add_to_queue",
     {
-      title: "Add to queue",
-      description: "Adds a track or episode (spotify URI or open.spotify.com link) to the end of the queue.",
-      inputSchema: z.object({ uri: z.string().max(300), device_id: deviceId }),
+      title: "Queue next",
+      description: "Queues tracks or episodes after existing manual requests, before the rest of the playing list. Pass uri or uris (Spotify URIs or links). To extend a session at the end, use append_to_session.",
+      inputSchema: z.object({ uri: z.string().max(300).optional(), uris: batch.optional(), device_id: deviceId }),
       annotations: CONTROL,
     },
-    run(async (client, { uri, device_id }) => {
-      const target = normalizeUri(uri);
-      if (target.type !== "track" && target.type !== "episode") {
-        return failure(`Only tracks and episodes can be queued; ${target.uri} is a ${target.type}.`);
+    run(async (client, { uri, uris, device_id }) => {
+      if ((uri === undefined) === (uris === undefined)) return failure("Pass either uri or uris.");
+      const targets = (uris ?? [uri!]).map(normalizeUri);
+      const bad = targets.find(({ type }) => type !== "track" && type !== "episode");
+      if (bad) return failure(`Only tracks and episodes can be queued; ${bad.uri} is a ${bad.type}.`);
+      let added = 0;
+      for (const target of targets) {
+        try {
+          await client.request("POST", "/me/player/queue", { query: { uri: target.uri, device_id } });
+          added++;
+        } catch (error) {
+          if (!added || !(error instanceof SpotifyError)) throw error;
+          return failure(`Queued the first ${added} items. Do not retry those. ${error.message}`);
+        }
       }
-      await client.request("POST", "/me/player/queue", { query: { uri: target.uri, device_id } });
-      return text(`Added ${target.uri} to the queue.`);
+      return text(uri ? `Added ${targets[0]!.uri} to the queue.` : `Queued ${added} items.`);
+    }),
+  );
+
+  server.registerTool(
+    "start_session",
+    {
+      title: "Start a listening session",
+      description: "Replaces the connector's private session playlist with 1–100 tracks (Spotify URIs or links) and starts playback. Only for a new session. To keep the current song playing, use append_to_session.",
+      inputSchema: z.object({ uris: batch, device_id: deviceId }),
+      annotations: { ...CONTROL, destructiveHint: true },
+    },
+    run(async (client, { uris, device_id }) => {
+      const tracks = sessionTracks(uris);
+      const session = await sessionPlaylist(client, { start: true });
+      await client.request("PUT", session.items, { body: { uris: tracks } });
+      await client.request("PUT", "/me/player/play", { query: { device_id }, body: { context_uri: session.uri } });
+      return text(`Requested playback of ${tracks.length} tracks in ${session.uri}.`);
+    }),
+  );
+
+  server.registerTool(
+    "append_to_session",
+    {
+      title: "Append to the end of the listening session",
+      description: "Adds 1–100 tracks (Spotify URIs or links) to the end of the active session playlist without restarting playback. Requires start_session. Never start a new session automatically if this fails.",
+      inputSchema: z.object({ uris: batch }),
+      annotations: CONTROL,
+    },
+    run(async (client, { uris }) => {
+      const tracks = sessionTracks(uris);
+      const state = await playback(client);
+      const session = await sessionPlaylist(client, { current: state?.context?.uri });
+      await client.request("POST", session.items, { body: { uris: tracks } });
+      return text(`Appended ${tracks.length} tracks to the session playlist.${state?.shuffle_state ? " Shuffle is on, so playback order may differ." : ""}`);
     }),
   );
 

@@ -32,12 +32,12 @@ describe("tools", () => {
   it("cover the playback surface and state all three hints", async () => {
     const { tools } = await (await connect()).client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
-      "add_to_queue", "get_playback", "get_queue", "get_recently_played", "get_top_items", "list_devices", "next_track", "pause", "play",
-      "previous_track", "search", "seek", "set_repeat", "set_shuffle", "set_volume", "show_player", "transfer_playback",
+      "add_to_queue", "append_to_session", "get_playback", "get_queue", "get_recently_played", "get_top_items", "list_devices", "next_track", "pause", "play",
+      "previous_track", "search", "seek", "set_repeat", "set_shuffle", "set_volume", "show_player", "start_session", "transfer_playback",
     ]);
     for (const tool of tools) {
       expect(typeof tool.annotations?.readOnlyHint, tool.name).toBe("boolean");
-      expect(tool.annotations?.destructiveHint, tool.name).toBe(false);
+      expect(tool.annotations?.destructiveHint, tool.name).toBe(tool.name === "start_session");
       expect(typeof tool.annotations?.openWorldHint, tool.name).toBe("boolean");
     }
     const reads = tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name).sort();
@@ -83,6 +83,63 @@ describe("listening history", () => {
       expect(result.text).toMatch(/reauthorize the connector/i);
     }
     expect((await call("get_playback")).isError).toBe(false);
+  });
+});
+
+describe("listening sessions", () => {
+  const first = "spotify:track:4uLU6hMCjMI75M1A2tKUQC";
+  const last = "spotify:track:0VjIjW4GlUZAMYd2vXMi3b";
+
+  it("appends beyond the queue preview without restarting or touching the manual queue", async () => {
+    const { call, spotify } = await connect();
+    const uris = Array(29).fill(first);
+    expect((await call("start_session", { uris, device_id: "dev-1" })).isError).toBe(false);
+    expect(spotify.calls[0]!.body).toMatchObject({ public: false });
+    const play = spotify.calls.find(c => c.url.pathname.endsWith("/play"))!;
+    expect(play.body).toEqual({ context_uri: `spotify:playlist:${spotify.session.id}` });
+    expect(play.url.searchParams.get("device_id")).toBe("dev-1");
+    const next = await connect(spotify);
+    spotify.calls.length = 0;
+    expect((await next.call("append_to_session", { uris: [last, first] })).isError).toBe(false);
+    expect(spotify.items).toEqual([...uris, last, first]);
+    expect(spotify.calls.filter(c => c.method !== "GET").map(c => [c.method, c.url.pathname, c.body])).toEqual([
+      ["POST", `/v1/playlists/${spotify.session.id}/items`, { uris: [last, first] }],
+    ]);
+    expect(spotify.calls.some(c => c.url.pathname.endsWith("/queue"))).toBe(false);
+    expect((await next.call("start_session", { uris: [last] })).isError).toBe(false);
+    expect(spotify.items).toEqual([last]);
+    expect(spotify.calls.some(c => c.url.pathname === "/v1/me/playlists")).toBe(false);
+  });
+
+  it("refuses a different context and a session that became public", async () => {
+    const { call, spotify } = await connect();
+    const uris = [first];
+    await call("start_session", { uris });
+    spotify.session.public = true;
+    expect((await call("append_to_session", { uris })).isError).toBe(true);
+    await call("play", { uri: "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M" });
+    spotify.session.public = false;
+    spotify.calls.length = 0;
+    expect((await call("append_to_session", { uris })).text).toMatch(/start_session/);
+    expect(spotify.calls.every(c => c.method === "GET")).toBe(true);
+    expect(spotify.items).toEqual(uris);
+  });
+
+  it("keeps ordinary play and manual batches available without playlist permissions", async () => {
+    const { call, spotify } = await connect(fakeSpotify({ denyPlaylists: true }));
+    const uris = [first, last];
+    expect((await call("start_session", { uris })).text).toMatch(/reauthorize/i);
+    expect((await call("play", { uris })).isError).toBe(false);
+    expect((await call("add_to_queue", { uris })).isError).toBe(false);
+    expect(spotify.calls.filter(c => c.url.pathname.endsWith("/queue")).map(c => c.url.searchParams.get("uri"))).toEqual(uris);
+  });
+
+  it("validates the whole batch before writing", async () => {
+    const { call, spotify } = await connect();
+    for (const name of ["add_to_queue", "start_session", "append_to_session"]) {
+      expect((await call(name, { uris: [first, "spotify:album:1DFixLWuPkv3KT3TnV35m3"] })).isError).toBe(true);
+    }
+    expect(spotify.calls).toHaveLength(0);
   });
 });
 

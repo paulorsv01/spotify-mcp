@@ -3,8 +3,10 @@ import type { Fetcher } from "../src/spotify";
 
 export type Call = { method: string; url: URL; body?: unknown; auth: string | null };
 
-export function fakeSpotify(options: { denyHistory?: boolean; activeDevice?: boolean; expireFirstToken?: boolean; player?: Record<string, unknown>; /** How often it still reports nothing after a play command. */ slowStart?: number } = {}) {
+export function fakeSpotify(options: { denyPlaylists?: boolean; denyHistory?: boolean; activeDevice?: boolean; expireFirstToken?: boolean; player?: Record<string, unknown>; /** How often it still reports nothing after a play command. */ slowStart?: number } = {}) {
   let context: { type: string; uri: string } = { type: "playlist", uri: "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M" };
+  const session = { id: "0123456789012345678901", public: false, collaborative: false, owner: { id: "test-user" } };
+  const items: string[] = [];
   let silent = 0;
   const calls: Call[] = [];
   let token = "access-1";
@@ -41,7 +43,19 @@ export function fakeSpotify(options: { denyHistory?: boolean; activeDevice?: boo
       return json({ error: { status: 403, message: "Insufficient client scope" } }, 403);
     }
 
+    if (options.denyPlaylists && url.pathname.includes("/playlists")) {
+      return json({ error: { message: "Insufficient client scope" } }, 403);
+    }
     switch (`${method} ${url.pathname}`) {
+      case "POST /v1/me/playlists":
+        return json(session, 201);
+      case `GET /v1/playlists/${session.id}`:
+        return json(session);
+      case `PUT /v1/playlists/${session.id}/items`:
+      case `POST /v1/playlists/${session.id}/items`:
+        if (method === "PUT") items.length = 0;
+        items.push(...body.uris);
+        return json({ snapshot_id: "snapshot" });
       case "GET /v1/me":
         return json({ id: "test-user", display_name: "Test User" });
       case "GET /v1/me/player":
@@ -79,7 +93,7 @@ export function fakeSpotify(options: { denyHistory?: boolean; activeDevice?: boo
         return new Response(null, { status: 204 });
       case "PUT /v1/me/player/play":
         silent = options.slowStart ?? 0;
-        if (body && "context_uri" in body) context = { type: "album", uri: body.context_uri as string };
+        if (body && "context_uri" in body) context = { type: String(body.context_uri).split(":")[1]!, uri: body.context_uri as string };
         return new Response(null, { status: 204 });
       case "PUT /v1/me/player/pause":
       case "POST /v1/me/player/next":
@@ -95,5 +109,5 @@ export function fakeSpotify(options: { denyHistory?: boolean; activeDevice?: boo
     }
   };
 
-  return { fetcher, calls, playerCalls: () => calls.filter((c) => c.url.hostname === "api.spotify.com") };
+  return { fetcher, calls, session, items, playerCalls: () => calls.filter((c) => c.url.hostname === "api.spotify.com") };
 }
