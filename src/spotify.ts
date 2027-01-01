@@ -2,7 +2,13 @@
 // (SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET), and player calls with errors
 // turned into messages a model can act on.
 
-export const SPOTIFY_SCOPES = ["user-read-playback-state", "user-modify-playback-state", "user-read-currently-playing"] as const;
+export const SPOTIFY_SCOPES = [
+  "user-read-playback-state",
+  "user-modify-playback-state",
+  "user-read-currently-playing",
+  "user-top-read",
+  "user-read-recently-played",
+] as const;
 
 export const ACCOUNTS_URL = "https://accounts.spotify.com";
 export const API_URL = "https://api.spotify.com/v1";
@@ -98,6 +104,9 @@ async function apiError(response: Response): Promise<SpotifyError> {
     case 401:
       return new SpotifyError("Spotify rejected the access token: reconnect the connector.", 401, reason);
     case 403:
+      if (/scope/i.test(message) || response.headers.get("WWW-Authenticate")?.includes("insufficient_scope")) {
+        return new SpotifyError("Spotify needs additional permissions. Reauthorize the connector and approve the requested access.", 403, reason);
+      }
       return new SpotifyError(
         `Spotify refused this action (${message}). Playback control needs Premium, and a Development Mode app only works for users added under User Management in the Spotify developer dashboard.`,
         403,

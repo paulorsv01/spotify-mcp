@@ -32,7 +32,7 @@ describe("tools", () => {
   it("cover the playback surface and state all three hints", async () => {
     const { tools } = await (await connect()).client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
-      "add_to_queue", "get_playback", "get_queue", "list_devices", "next_track", "pause", "play",
+      "add_to_queue", "get_playback", "get_queue", "get_recently_played", "get_top_items", "list_devices", "next_track", "pause", "play",
       "previous_track", "search", "seek", "set_repeat", "set_shuffle", "set_volume", "show_player", "transfer_playback",
     ]);
     for (const tool of tools) {
@@ -41,7 +41,48 @@ describe("tools", () => {
       expect(typeof tool.annotations?.openWorldHint, tool.name).toBe("boolean");
     }
     const reads = tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name).sort();
-    expect(reads).toEqual(["get_playback", "get_queue", "list_devices", "search", "show_player"]);
+    expect(reads).toEqual(["get_playback", "get_queue", "get_recently_played", "get_top_items", "list_devices", "search", "show_player"]);
+  });
+});
+
+describe("listening history", () => {
+  it("asks for the selected ranking and defaults to six months", async () => {
+    const { call, spotify } = await connect();
+    const artists = await call("get_top_items", { type: "artists" });
+    expect(JSON.parse(artists.text).artists).toEqual([{ name: "Band", uri: "spotify:artist:band" }]);
+    expect(Object.fromEntries(spotify.calls[0]!.url.searchParams)).toEqual({ time_range: "medium_term", limit: "10" });
+    for (const time_range of ["short_term", "long_term"]) {
+      const tracks = await call("get_top_items", { type: "tracks", time_range, limit: 50 });
+      expect(JSON.parse(tracks.text).tracks).toMatchObject([{ name: "Song", artists: ["Band"] }]);
+      expect(Object.fromEntries(spotify.calls.at(-1)!.url.searchParams)).toEqual({ time_range, limit: "50" });
+    }
+  });
+
+  it("keeps repeated plays with their times and optional context", async () => {
+    const { call, spotify } = await connect();
+    const recent = await call("get_recently_played", { limit: 50 });
+    expect(spotify.calls[0]!.url.searchParams.get("limit")).toBe("50");
+    const track = { name: "Song", artists: ["Band"] };
+    expect(JSON.parse(recent.text).items).toEqual([
+      { track, played_at: "2026-12-01T12:00:00Z", context: { type: "playlist", uri: "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M" } },
+      { track, played_at: "2026-12-01T11:00:00Z" },
+    ]);
+  });
+
+  it("rejects invalid limits before calling Spotify", async () => {
+    const { call, spotify } = await connect();
+    expect((await call("get_recently_played", { limit: 51 })).isError).toBe(true);
+    expect((await call("get_top_items", { type: "artists", limit: 0 })).isError).toBe(true);
+    expect(spotify.calls).toHaveLength(0);
+  });
+
+  it("asks older connections to reauthorize only for history", async () => {
+    const { call } = await connect(fakeSpotify({ denyHistory: true }));
+    for (const result of [await call("get_top_items", { type: "tracks" }), await call("get_recently_played")]) {
+      expect(result.isError).toBe(true);
+      expect(result.text).toMatch(/reauthorize the connector/i);
+    }
+    expect((await call("get_playback")).isError).toBe(false);
   });
 });
 
