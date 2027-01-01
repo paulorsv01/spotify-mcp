@@ -8,6 +8,8 @@ export const SPOTIFY_SCOPES = [
   "user-read-currently-playing",
   "user-top-read",
   "user-read-recently-played",
+  "playlist-read-private",
+  "playlist-modify-private",
 ] as const;
 
 export const ACCOUNTS_URL = "https://accounts.spotify.com";
@@ -141,6 +143,10 @@ export class SpotifyClient {
     private readonly fetcher: Fetcher = fetch,
   ) {
     this.accessToken = props.accessToken;
+  }
+
+  get userId() {
+    return this.props.userId;
   }
 
   private async refresh(): Promise<void> {

@@ -50,7 +50,7 @@ it("connects a client once the owner is signed in, and lets it refresh", async (
   expect(spotify.origin + spotify.pathname).toBe("https://accounts.spotify.com/authorize");
   expect(spotify.searchParams.get("client_id")).toBe("test-client-id");
   expect(spotify.searchParams.get("redirect_uri")).toBe(`${base}/callback`);
-  expect(spotify.searchParams.get("scope")).toBe("user-read-playback-state user-modify-playback-state user-read-currently-playing user-top-read user-read-recently-played");
+  expect(spotify.searchParams.get("scope")).toBe("user-read-playback-state user-modify-playback-state user-read-currently-playing user-top-read user-read-recently-played playlist-read-private playlist-modify-private");
   const state = spotify.searchParams.get("state")!;
   expect(state).toBeTruthy();
   const session = approved.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
