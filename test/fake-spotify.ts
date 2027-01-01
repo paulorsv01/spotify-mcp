@@ -3,7 +3,7 @@ import type { Fetcher } from "../src/spotify";
 
 export type Call = { method: string; url: URL; body?: unknown; auth: string | null };
 
-export function fakeSpotify(options: { activeDevice?: boolean; expireFirstToken?: boolean; player?: Record<string, unknown>; /** How often it still reports nothing after a play command. */ slowStart?: number } = {}) {
+export function fakeSpotify(options: { denyHistory?: boolean; activeDevice?: boolean; expireFirstToken?: boolean; player?: Record<string, unknown>; /** How often it still reports nothing after a play command. */ slowStart?: number } = {}) {
   let context: { type: string; uri: string } = { type: "playlist", uri: "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M" };
   let silent = 0;
   const calls: Call[] = [];
@@ -36,6 +36,11 @@ export function fakeSpotify(options: { activeDevice?: boolean; expireFirstToken?
       return json({ error: { status: 404, message: "Player command failed: No active device found", reason: "NO_ACTIVE_DEVICE" } }, 404);
     }
 
+    const track = { name: "Song", artists: [{ name: "Band" }] };
+    if (options.denyHistory && (url.pathname.startsWith("/v1/me/top/") || url.pathname === "/v1/me/player/recently-played")) {
+      return json({ error: { status: 403, message: "Insufficient client scope" } }, 403);
+    }
+
     switch (`${method} ${url.pathname}`) {
       case "GET /v1/me":
         return json({ id: "test-user", display_name: "Test User" });
@@ -56,6 +61,15 @@ export function fakeSpotify(options: { activeDevice?: boolean; expireFirstToken?
         return json({ devices: [{ id: "dev-1", name: "Laptop", type: "Computer", is_active: true, is_restricted: false, volume_percent: 40, supports_volume: true }] });
       case "GET /v1/me/player/queue":
         return json({ currently_playing: { name: "Song", uri: "spotify:track:4uLU6hMCjMI75M1A2tKUQC" }, queue: [{ name: "Next", uri: "spotify:track:0VjIjW4GlUZAMYd2vXMi3b" }] });
+      case "GET /v1/me/top/artists":
+        return json({ items: [{ name: "Band", uri: "spotify:artist:band" }] });
+      case "GET /v1/me/top/tracks":
+        return json({ items: [track] });
+      case "GET /v1/me/player/recently-played":
+        return json({ items: [
+          { track, played_at: "2026-12-01T12:00:00Z", context },
+          { track, played_at: "2026-12-01T11:00:00Z", context: null },
+        ] });
       case "GET /v1/search":
         return json({ tracks: { items: [{ name: "Found", uri: "spotify:track:0VjIjW4GlUZAMYd2vXMi3b", artists: [{ name: "Band" }], album: { name: "LP" }, duration_ms: 1 }, null] } });
       case "PUT /v1/me/player/volume":

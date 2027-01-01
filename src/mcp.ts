@@ -386,17 +386,59 @@ export function createServer(clientFactory: ClientFactory = defaultClient()): Mc
     }),
   );
 
+  const limitSchema = z.number().int().min(1).max(50).default(10);
+
   server.registerTool(
     "get_queue",
     {
       title: "Get queue",
       description: "The item playing now and the next items in the queue.",
-      inputSchema: z.object({ limit: z.number().int().min(1).max(50).default(10) }),
+      inputSchema: z.object({ limit: limitSchema }),
       annotations: READ,
     },
     run(async (client, { limit }) => {
       const data = await client.request<{ currently_playing: Item | null; queue: Item[] }>("GET", "/me/player/queue");
       return json({ currently_playing: formatItem(data?.currently_playing), queue: (data?.queue ?? []).slice(0, limit).map(formatItem) });
+    }),
+  );
+
+  server.registerTool(
+    "get_top_items",
+    {
+      title: "Top artists or tracks",
+      description: "Spotify's ranking of the owner's top artists or tracks, without play counts.",
+      inputSchema: z.object({
+        type: z.enum(["artists", "tracks"]),
+        time_range: z.enum(["short_term", "medium_term", "long_term"]).default("medium_term")
+          .describe("short_term: last 4 weeks, medium_term: last 6 months, long_term: about a year"),
+        limit: limitSchema,
+      }),
+      annotations: READ,
+    },
+    run(async (client, { type, time_range, limit }) => {
+      const data = await client.request<{ items: Item[] }>("GET", `/me/top/${type}`, { query: { time_range, limit } });
+      return json({ [type]: (data?.items ?? []).map(formatItem) });
+    }),
+  );
+
+  server.registerTool(
+    "get_recently_played",
+    {
+      title: "Recently played tracks",
+      description: "Tracks played most recently, newest first, with timestamps and playlist or album context when available.",
+      inputSchema: z.object({ limit: limitSchema }),
+      annotations: READ,
+    },
+    run(async (client, { limit }) => {
+      type Play = { track: Item; played_at: string; context?: Player["context"] };
+      const data = await client.request<{ items: Play[] }>("GET", "/me/player/recently-played", { query: { limit } });
+      return json({
+        items: (data?.items ?? []).map(({ track, played_at, context }) => ({
+          track: formatItem(track),
+          played_at,
+          ...(context ? { context: { type: context.type, uri: context.uri } } : {}),
+        })),
+      });
     }),
   );
 

@@ -24,6 +24,8 @@ You ask in the chat ("play something by Nina Simone on the living room speaker",
 | `list_devices` | Available devices with id, type, volume, and which is active |
 | `transfer_playback` | Move playback to another device, playing or not |
 | `add_to_queue`, `get_queue` | Queue a track or episode; see what is next |
+| `get_top_items` | Top `artists` or `tracks` by Spotify affinity, without play counts. Set `time_range` to `short_term` (4 weeks), `medium_term` (6 months, default) or `long_term` (about a year). Returns 10 by default, up to 50 |
+| `get_recently_played` | Recent tracks and artists, newest first, with `played_at` and the playlist or album URI when available. Returns 10 by default, up to 50 |
 | `search` | Catalog search (tracks, albums, artists, playlists, shows, episodes) that returns URIs for `play` |
 
 Every player tool takes an optional `device_id`. Reads are marked read-only; player commands are marked non-destructive, so clients can let them run without asking each time.
@@ -33,7 +35,8 @@ In a client that shows [MCP Apps](https://modelcontextprotocol.io/extensions/app
 ## How it works
 
 - **Connect:** your client opens `/authorize` on the Worker, where you sign in as the owner through your OpenID Connect provider and allow the client before signing in to Spotify. Spotify returns to `/callback`; the Worker swaps the code for tokens and finishes the OAuth flow with your client. Only redirects to `claude.ai`, `claude.com`, `chatgpt.com`, or loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) can receive a code.
-- **Scopes:** `user-read-playback-state`, `user-modify-playback-state`, `user-read-currently-playing`. Nothing else: the connector cannot read or change your library or playlists.
+- **Scopes:** `user-read-playback-state`, `user-modify-playback-state`, `user-read-currently-playing`, `user-top-read` and `user-read-recently-played`. The last two allow read-only access to your rankings and recent plays.
+- **Upgrading:** existing connections keep working for playback and search. To use listening history, disconnect and reconnect the connector in your MCP client and approve the new Spotify permissions.
 - **Tokens:** the Spotify access and refresh tokens live inside the OAuth grant in Workers KV, encrypted by [`workers-oauth-provider`](https://github.com/cloudflare/workers-oauth-provider) with a key derived from the token your client holds. The Worker issues access tokens that expire just before Spotify's, so each client refresh also refreshes the Spotify token. A connection lasts while it is used: each refresh extends it by 90 days.
 - **Who can connect:** only the account in `OWNER_ID`, which stays signed in for 30 days in that browser. In Development Mode, Spotify also only lets the users you add under **User Management** sign in to your app. For a stricter list, set `ALLOWED_SPOTIFY_USERS` to Spotify user IDs.
 - **Errors:** Spotify's answers come back as plain messages the assistant can act on ("No active Spotify device… call list_devices", "Premium is required", rate limits with the retry time).
